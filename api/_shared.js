@@ -1,0 +1,21 @@
+
+import crypto from 'node:crypto';
+export const ADMIN_EMAIL='stillj046@gmail.com';
+export function json(res,status,obj){res.statusCode=status;res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');res.end(JSON.stringify(obj));}
+export async function body(req){let d='';for await(const c of req){d+=c;if(d.length>200000)throw new Error('too large');}return d?JSON.parse(d):{};}
+function secret(){return process.env.SESSION_SECRET||process.env.ADMIN_PASSWORD||'';}
+export function makeSession(){const exp=Date.now()+12*3600*1000;const payload=Buffer.from(JSON.stringify({email:ADMIN_EMAIL,exp})).toString('base64url');const sig=crypto.createHmac('sha256',secret()).update(payload).digest('base64url');return payload+'.'+sig;}
+export function isAdmin(req){if(!secret())return false;const cookie=req.headers.cookie||'';const m=cookie.match(/(?:^|;\s*)sj_admin=([^;]+)/);if(!m)return false;const [payload,sig]=decodeURIComponent(m[1]).split('.');if(!payload||!sig)return false;const expSig=crypto.createHmac('sha256',secret()).update(payload).digest('base64url');if(sig.length!==expSig.length||!crypto.timingSafeEqual(Buffer.from(sig),Buffer.from(expSig)))return false;try{const data=JSON.parse(Buffer.from(payload,'base64url').toString());return data.email===ADMIN_EMAIL&&data.exp>Date.now();}catch{return false;}}
+export function safeEqual(a,b){const x=Buffer.from(String(a||'')),y=Buffer.from(String(b||''));return x.length===y.length&&x.length>0&&crypto.timingSafeEqual(x,y);}
+const HASH='sj:entries';
+function redisCfg(){const url=process.env.UPSTASH_REDIS_REST_URL||process.env.KV_REST_API_URL;const token=process.env.UPSTASH_REDIS_REST_TOKEN||process.env.KV_REST_API_TOKEN;return url&&token?{url:url.replace(/\/$/,''),token}:null;}
+async function redis(cmd){const c=redisCfg();if(!c)throw new Error('storage not configured');const r=await fetch(c.url,{method:'POST',headers:{Authorization:'Bearer '+c.token,'Content-Type':'application/json'},body:JSON.stringify(cmd)});const d=await r.json().catch(()=>({}));if(!r.ok||d.error)throw new Error(d.error||('redis '+r.status));return d.result;}
+const localFile='/tmp/santajosh-store/entries.json';
+async function localRead(){const fs=await import('node:fs/promises');try{return JSON.parse(await fs.readFile(localFile,'utf8'));}catch{return{};}}
+async function localWrite(o){const fs=await import('node:fs/promises');await fs.mkdir('/tmp/santajosh-store',{recursive:true});await fs.writeFile(localFile,JSON.stringify(o));}
+export async function entryPut(entry){if(process.env.SJ_LOCAL_TEST){const o=await localRead();o[entry.id]=entry;await localWrite(o);return;}await redis(['HSET',HASH,entry.id,JSON.stringify(entry)]);}
+export async function entryGet(id){if(process.env.SJ_LOCAL_TEST){const o=await localRead();return o[id]||null;}const v=await redis(['HGET',HASH,id]);return v?JSON.parse(v):null;}
+export async function entriesAll(){if(process.env.SJ_LOCAL_TEST){return Object.values(await localRead());}const v=await redis(['HGETALL',HASH]);const out=[];if(Array.isArray(v)){for(let i=1;i<v.length;i+=2){try{out.push(JSON.parse(v[i]));}catch{}}}else if(v&&typeof v==='object'){for(const k of Object.keys(v)){try{out.push(typeof v[k]==='string'?JSON.parse(v[k]):v[k]);}catch{}}}return out;}
+export function configured(){return !!(process.env.SJ_LOCAL_TEST||redisCfg());}
+export function cleanEntry(e,keepMeta){const clean=(v,n)=>String(v||'').trim().slice(0,n);const entry={id:clean(e.id,20),name:clean(e.name,60),whatsapp:clean(e.whatsapp,20),email:clean(e.email,254).toLowerCase(),bankName:clean(e.bankName,80),accountNumber:clean(e.accountNumber,20).replace(/\D/g,''),accountName:clean(e.accountName,100),wish:clean(e.wish,120),budget:clean(e.budget,40),why:clean(e.why,240),winner:!!(keepMeta&&e.winner),at:(keepMeta&&e.at&&!isNaN(Date.parse(e.at)))?new Date(e.at).toISOString():new Date().toISOString()};if(keepMeta&&e.winnerAt)entry.winnerAt=e.winnerAt;return entry;}
+export function validEntry(entry){return /^SJ-[A-Z0-9]{5}$/.test(entry.id)&&!!entry.name&&!!entry.wish&&/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(entry.email)&&/^\+\d{10,15}$/.test(entry.whatsapp)&&!!entry.bankName&&/^\d{10,20}$/.test(entry.accountNumber)&&!!entry.accountName;}
