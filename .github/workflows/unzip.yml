@@ -1,0 +1,20 @@
+name: unzip
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p _extract && unzip -o santajosh-closed.zip -d _extract
+          SRC=$(dirname "$(find _extract -maxdepth 3 -name index.html | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)")
+          echo "SRC=$SRC"
+          cp -a "$SRC"/. .
+          rm -rf _extract santajosh-closed.zip
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add -A
+          git commit -m "Extract santajosh-closed build" || echo nothing
+          git push
